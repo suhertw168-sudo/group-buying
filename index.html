@@ -42,6 +42,9 @@ button:disabled{opacity:.5;cursor:default}
 .btn-line{background:#fff;color:var(--ink);border:1px solid var(--line)}
 .btn-warn{background:var(--warn)}
 .btn-del{background:none;color:var(--warn);padding:4px 8px;font-size:13px}
+.btn-edit{background:var(--mark);color:#fff;border:none;border-radius:6px;
+  padding:3px 9px;font-size:12px;font-weight:600;cursor:pointer;margin-right:4px}
+.btn-edit:hover{filter:brightness(1.08)}
 .btn-delperson{background:var(--warn);color:#fff;border:none;border-radius:6px;
   padding:5px 10px;font-size:12px;font-weight:600;cursor:pointer;white-space:nowrap}
 .btn-delperson:hover{filter:brightness(1.08)}
@@ -406,6 +409,39 @@ body.admin .adm-banner{display:block}
   </div>
 </div>
 
+<!-- 團長改訂單視窗 -->
+<div class="mask" id="editMask">
+  <div class="dlg">
+    <h3>修改訂單</h3>
+    <p id="editWho" style="color:var(--mark);font-weight:600"></p>
+    <label>品項</label>
+    <select id="eFlavor"></select>
+    <div style="margin-top:10px">
+      <label>數量</label>
+      <input id="eQty" type="number" min="1" step="1" inputmode="numeric">
+    </div>
+    <div style="margin-top:10px">
+      <label>付款方式（改這裡會套用到此人全部訂單）</label>
+      <div id="ePayBtns" class="pay-btns">
+        <button type="button" class="pay-btn" data-pay="Line Pay Money" onclick="ePickPay(this)">Line Pay Money</button>
+        <button type="button" class="pay-btn" data-pay="iPASS MONEY" onclick="ePickPay(this)">iPASS MONEY</button>
+        <button type="button" class="pay-btn" data-pay="匯款" onclick="ePickPay(this)">匯款</button>
+        <button type="button" class="pay-btn" data-pay="現金" onclick="ePickPay(this)">現金</button>
+      </div>
+      <div id="eLast5Box" style="display:none;margin-top:8px">
+        <label>匯款帳號末五碼</label>
+        <input id="eLast5" type="text" inputmode="numeric" maxlength="5"
+          oninput="this.value=this.value.replace(/\D/g,'').slice(0,5)">
+      </div>
+    </div>
+    <div class="actions" style="margin-top:14px">
+      <button id="eSaveBtn" onclick="saveEdit()">儲存修改</button>
+      <button class="btn-line" onclick="closeEdit()">取消</button>
+    </div>
+    <div id="editMsg" class="msg"></div>
+  </div>
+</div>
+
 <script>
 /* ====== 把這行換成你的 Apps Script 網頁應用程式網址（結尾 /exec） ====== */
 const API_URL = 'https://script.google.com/macros/s/AKfycbztevorsTrHXNrqDVcicsW1idgBdwzzTQMEzEE4XYRhO63kBzjP2g6iNiB65sjvrUwxhw/exec';
@@ -500,11 +536,13 @@ function showAdmin(){
   document.getElementById('admBtn').textContent='回登記畫面';
   window.scrollTo(0,0);
   renderAdmin();
+  startPoll();
 }
 
 function toggleAdmin(){
   const showing=document.getElementById('admArea').style.display!=='none';
   if(showing){
+    stopPoll();
     document.body.classList.remove('admin');
     PW='';isAdmin=false;
     document.getElementById('pw').value='';
@@ -517,6 +555,40 @@ function toggleAdmin(){
   }else{
     showAdmin();
   }
+}
+
+/* ---------- 訂單自動更新（團長畫面）---------- */
+let pollTimer=null, pausePoll=false, polling=false;
+const POLL_MS=8000;   // 每 8 秒抓一次新單
+
+function startPoll(){
+  stopPoll();
+  pollTimer=setInterval(pollOrders,POLL_MS);
+}
+function stopPoll(){
+  if(pollTimer){clearInterval(pollTimer);pollTimer=null;}
+}
+function anyModalOpen(){
+  return document.getElementById('editMask').classList.contains('on')
+      || document.getElementById('mask').classList.contains('on');
+}
+async function pollOrders(){
+  // 正在改訂單、有視窗開著、正在存東西、或分頁在背景 → 這次跳過
+  if(!isAdmin||pausePoll||polling||saving||anyModalOpen())return;
+  if(document.hidden)return;
+  polling=true;
+  try{
+    const d=await api({action:'adminLoad',pw:PW});
+    if(d&&d.ok){
+      const before=orders.length;
+      cfg=d.config;orders=d.orders||[];
+      renderAdmin();
+      if(orders.length>before){
+        say('cfgMsg',`有新訂單進來了（目前共 ${orders.length} 筆）。`,'ok');
+      }
+    }
+  }catch(e){ /* 靜默略過，下次再試 */ }
+  polling=false;
 }
 
 /* ---------- 一般登記 ---------- */
@@ -926,6 +998,70 @@ async function delPerson(name){
   say('cfgMsg',`已刪除「${name}」的全部訂單。`,'ok');
 }
 
+/* ---------- 團長改訂單 ---------- */
+let editId='', editPay='';
+function ePickPay(btn){
+  editPay=btn.getAttribute('data-pay');
+  document.querySelectorAll('#ePayBtns .pay-btn').forEach(b=>b.classList.toggle('sel',b===btn));
+  const box=document.getElementById('eLast5Box');
+  if(editPay==='匯款')box.style.display='block';
+  else{box.style.display='none';document.getElementById('eLast5').value='';}
+}
+
+function openEdit(id){
+  const o=orders.find(x=>x.id===id);
+  if(!o)return;
+  editId=id;editPay=o.pay||'';
+  document.getElementById('editWho').textContent=o.name;
+  // 品項下拉
+  const sel=document.getElementById('eFlavor');
+  sel.innerHTML=cfg.flavors.map(f=>`<option value="${esc(f.name)}">${esc(f.name)}（${money(f.price)}）</option>`).join('');
+  sel.value=o.flavor;
+  document.getElementById('eQty').value=o.qty;
+  // 付款方式
+  document.querySelectorAll('#ePayBtns .pay-btn').forEach(b=>
+    b.classList.toggle('sel',b.getAttribute('data-pay')===editPay));
+  const l5=document.getElementById('eLast5Box');
+  if(editPay==='匯款'){l5.style.display='block';document.getElementById('eLast5').value=o.last5||'';}
+  else{l5.style.display='none';document.getElementById('eLast5').value='';}
+  document.getElementById('editMsg').className='msg';
+  document.getElementById('editMask').classList.add('on');
+  pausePoll=true;   // 改訂單時暫停自動更新
+}
+
+function closeEdit(){
+  document.getElementById('editMask').classList.remove('on');
+  editId='';pausePoll=false;
+}
+
+async function saveEdit(){
+  if(!editId)return;
+  const flavor=document.getElementById('eFlavor').value;
+  const qty=Math.floor(Number(document.getElementById('eQty').value)||0);
+  if(qty<1){say('editMsg','數量至少 1。','err');return;}
+  if(!editPay){say('editMsg','請選擇付款方式。','err');return;}
+  let last5='';
+  if(editPay==='匯款'){
+    last5=document.getElementById('eLast5').value.trim();
+    if(!/^\d{5}$/.test(last5)){say('editMsg','匯款請填帳號末五碼（5 位數字）。','err');return;}
+  }
+  const btn=document.getElementById('eSaveBtn');
+  btn.disabled=true;btn.textContent='儲存中…';
+  let d;
+  try{
+    d=await api({action:'adminEditOrder',pw:PW,id:editId,flavor,qty,pay:editPay,last5});
+  }catch(e){
+    btn.disabled=false;btn.textContent='儲存修改';
+    say('editMsg','連線失敗，沒有存到，請再試一次。','err');return;
+  }
+  btn.disabled=false;btn.textContent='儲存修改';
+  if(!d.ok){say('editMsg',d.error||'儲存失敗。','err');return;}
+  orders=d.orders||orders;
+  closeEdit();
+  renderAdmin();
+  say('cfgMsg','訂單已修改。','ok');
+}
+
 // 某個人是否已查帳（按人，看該人任一筆的狀態）
 function checkedOf(name){
   const o=orders.find(x=>x.name===name);
@@ -1034,7 +1170,8 @@ function renderAdmin(){
       html+=`<tr><td></td><td>${esc(o.flavor)}</td><td class="num">${o.qty}</td>
         <td class="num">${money(p)}</td><td class="num">${money(sub)}</td>
         <td style="font-size:12px;color:var(--muted)">${fmtTime(o.created)}</td>
-        <td><button class="btn-del" onclick="delOrder('${o.id}')">×</button></td></tr>`;
+        <td style="white-space:nowrap"><button class="btn-edit" onclick="openEdit('${o.id}')">改</button>
+          <button class="btn-del" onclick="delOrder('${o.id}')">×</button></td></tr>`;
     });
   });
   document.getElementById('allBody').innerHTML=html;
@@ -1302,6 +1439,8 @@ document.getElementById('fvName').addEventListener('keydown',e=>{
 document.getElementById('fvPrice').addEventListener('keydown',e=>{if(e.key==='Enter')addFlavor();});
 document.getElementById('mask').addEventListener('click',e=>{
   if(e.target.id==='mask')closeGate();});
+document.getElementById('editMask').addEventListener('click',e=>{
+  if(e.target.id==='editMask')closeEdit();});
 
 boot();
 </script>
