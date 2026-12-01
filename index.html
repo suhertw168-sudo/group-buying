@@ -45,6 +45,16 @@ button:disabled{opacity:.5;cursor:default}
 .btn-edit{background:var(--mark);color:#fff;border:none;border-radius:6px;
   padding:3px 9px;font-size:12px;font-weight:600;cursor:pointer;margin-right:4px}
 .btn-edit:hover{filter:brightness(1.08)}
+.arch-save{background:#fdfcf9;border:1px solid var(--line);border-radius:8px;padding:12px}
+body.admin .arch-save{background:#faf3e3}
+.arch-row{display:flex;align-items:center;gap:10px;padding:10px 12px;
+  border:1px solid var(--line);border-radius:7px;margin-bottom:7px;background:#fff}
+body.admin .arch-row{background:#fffdf7}
+.arch-info{flex:1;min-width:0}
+.arch-info b{display:block;font-size:15px;font-weight:700}
+.arch-info span{display:block;font-size:12px;color:var(--muted);margin-top:1px;
+  font-variant-numeric:tabular-nums}
+.arch-view{padding:6px 12px;font-size:13px;white-space:nowrap}
 .btn-delperson{background:var(--warn);color:#fff;border:none;border-radius:6px;
   padding:5px 10px;font-size:12px;font-weight:600;cursor:pointer;white-space:nowrap}
 .btn-delperson:hover{filter:brightness(1.08)}
@@ -373,20 +383,39 @@ body.admin .adm-banner{display:block}
       </div>
     </section>
 
+    <section>
+      <h2>4・封存與歷史</h2>
+      <p style="margin:0 0 12px;font-size:13px;color:var(--muted);line-height:1.6">
+        封存會把這團的商品設定與全部訂單<b>複製一份存檔</b>，之後就算清空訂單、開新一輪也不會消失，隨時能回來看明細、重新匯出 Excel。
+      </p>
+      <div class="arch-save">
+        <input id="archName" placeholder="這團的名稱，例如：錦地瓜酥 1201">
+        <div class="actions" style="margin-top:8px">
+          <button onclick="doArchive(false)">封存這團</button>
+          <button class="btn-line" onclick="doArchive(true)">封存並清空訂單</button>
+        </div>
+        <div id="archMsg" class="msg"></div>
+      </div>
+      <div style="margin-top:16px">
+        <label>歷史紀錄</label>
+        <div id="archList"></div>
+      </div>
+    </section>
+
     <section class="danger">
-      <h2>4・重置區</h2>
-      <p class="danger-note">以下操作無法復原，<b>建議先按上面的「匯出 Excel」留底</b>。</p>
+      <h2>5・重置區</h2>
+      <p class="danger-note">以下操作無法復原，<b>建議先封存或匯出 Excel 留底</b>。</p>
       <div class="danger-row">
         <div>
           <b>清空所有訂單</b>
-          <span>刪除全部人的登記內容，品項與口味保留。用於開下一團。</span>
+          <span>刪除全部人的登記內容，品項保留。用於開下一團。</span>
         </div>
         <button class="btn-warn" onclick="clearOrders()">清空訂單</button>
       </div>
       <div class="danger-row">
         <div>
           <b>清空所有品項</b>
-          <span>移除全部口味與價格設定，訂單不會被刪但單價會歸零。</span>
+          <span>移除全部品項與價格設定，訂單不會被刪但單價會歸零。</span>
         </div>
         <button class="btn-warn" onclick="clearFlavors()">清空品項</button>
       </div>
@@ -439,6 +468,19 @@ body.admin .adm-banner{display:block}
       <button class="btn-line" onclick="closeEdit()">取消</button>
     </div>
     <div id="editMsg" class="msg"></div>
+  </div>
+</div>
+
+<!-- 歷史明細視窗 -->
+<div class="mask" id="archMask">
+  <div class="dlg" style="max-width:560px">
+    <h3 id="archViewTitle">歷史明細</h3>
+    <p id="archViewMeta" style="color:var(--muted);font-size:13px;margin:0 0 10px"></p>
+    <div id="archViewBody" style="max-height:50vh;overflow:auto"></div>
+    <div class="actions" style="margin-top:14px">
+      <button onclick="exportArchive()">匯出這團 Excel</button>
+      <button class="btn-line" onclick="closeArch()">關閉</button>
+    </div>
   </div>
 </div>
 
@@ -523,7 +565,7 @@ async function login(){
     say('gateMsg',d.error||'登入失敗。','err');
     return;
   }
-  PW=pw;isAdmin=true;cfg=d.config;orders=d.orders||[];
+  PW=pw;isAdmin=true;cfg=d.config;orders=d.orders||[];archives=d.archives||[];
   closeGate();
   showAdmin();
 }
@@ -783,7 +825,7 @@ async function loadMine(){
 async function adminReload(){
   const d=await api({action:'adminLoad',pw:PW});
   if(!d.ok){say('cfgMsg',d.error||'讀取失敗。','err');return;}
-  cfg=d.config;orders=d.orders||[];renderAdmin();
+  cfg=d.config;orders=d.orders||[];archives=d.archives||archives;renderAdmin();
   say('cfgMsg','已重新讀取。','ok');
 }
 
@@ -998,6 +1040,91 @@ async function delPerson(name){
   say('cfgMsg',`已刪除「${name}」的全部訂單。`,'ok');
 }
 
+/* ---------- 封存與歷史 ---------- */
+let archives=[], archiveView=null;
+
+async function doArchive(alsoClear){
+  const name=document.getElementById('archName').value.trim();
+  if(!name){say('archMsg','請先輸入這團的名稱。','err');return;}
+  if(!orders.length){say('archMsg','目前沒有訂單可以封存。','err');return;}
+  const tip=alsoClear
+    ?`封存「${name}」並清空目前訂單？\n\n封存會留一份存檔，清空後可開新一輪。`
+    :`封存「${name}」？\n\n會複製一份存檔，目前訂單不受影響。`;
+  if(!confirm(tip))return;
+  pausePoll=true;
+  const d=await api({action:alsoClear?'adminArchiveAndClear':'adminArchive',pw:PW,name});
+  pausePoll=false;
+  if(!d.ok){say('archMsg',d.error||'封存失敗。','err');return;}
+  if(d.archives)archives=d.archives;
+  if(alsoClear){orders=d.orders||[];document.getElementById('archName').value='';}
+  renderAdmin();
+  say('archMsg',alsoClear?'已封存並清空，可以開新一輪了。':'已封存，存檔在下方歷史紀錄。','ok');
+}
+
+function renderArchives(){
+  const box=document.getElementById('archList');
+  if(!box)return;
+  if(!archives.length){box.innerHTML='<div class="empty">還沒有封存的團。</div>';return;}
+  box.innerHTML=archives.map(a=>`
+    <div class="arch-row">
+      <div class="arch-info">
+        <b>${esc(a.name)}</b>
+        <span>${fmtArchTime(a.time)}・${a.people} 人・${a.qty} 份・${money(a.amount)}</span>
+      </div>
+      <button class="btn-line arch-view" onclick="openArch('${a.id}')">看明細</button>
+      <button class="btn-del" onclick="delArchive('${a.id}','${esc(a.name).replace(/'/g,"\\\\'")}')">刪除</button>
+    </div>`).join('');
+}
+function fmtArchTime(t){
+  if(!t)return'';
+  return new Date(t).toLocaleString('zh-TW',{year:'numeric',month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit'});
+}
+
+async function openArch(id){
+  pausePoll=true;
+  const d=await api({action:'adminGetArchive',pw:PW,id});
+  if(!d.ok){pausePoll=false;say('cfgMsg',d.error||'讀取失敗。','err');return;}
+  archiveView=d.archive;
+  const a=d.archive;
+  const priceOf2=n=>{const f=(a.config.flavors||[]).find(x=>x.name===n);return f?Number(f.price)||0:0;};
+  // 依人彙總
+  const byP={};let tq=0,tm=0;
+  (a.orders||[]).forEach(o=>{
+    const p=priceOf2(o.flavor),sub=p*o.qty;tq+=o.qty;tm+=sub;
+    if(!byP[o.name])byP[o.name]={q:0,m:0,items:{},pay:'',last5:''};
+    byP[o.name].q+=o.qty;byP[o.name].m+=sub;
+    byP[o.name].items[o.flavor]=(byP[o.name].items[o.flavor]||0)+o.qty;
+    if(o.pay)byP[o.name].pay=o.pay;if(o.last5)byP[o.name].last5=o.last5;
+  });
+  document.getElementById('archViewTitle').textContent=a.name;
+  document.getElementById('archViewMeta').textContent=
+    `${fmtArchTime(a.time)}　共 ${Object.keys(byP).length} 人・${tq} 份・${money(tm)}`;
+  document.getElementById('archViewBody').innerHTML=Object.entries(byP).map(([k,v])=>{
+    const det=Object.entries(v.items).map(([f,q])=>`${esc(f)} × ${q}`).join('、');
+    const payLabel=v.pay?(v.pay+(v.pay==='匯款'&&v.last5?('・末五碼 '+v.last5):'')):'';
+    const payTag=payLabel?`<span class="pay-tag">${esc(payLabel)}</span>`:'';
+    return `<div class="p-card"><div class="p-top"><b>${esc(k)}${payTag}</b>
+      <span>${v.q} 份　${money(v.m)}</span></div><div class="p-det">${det}</div></div>`;
+  }).join('');
+  document.getElementById('archMask').classList.add('on');
+}
+function closeArch(){
+  document.getElementById('archMask').classList.remove('on');
+  archiveView=null;pausePoll=false;
+}
+function exportArchive(){
+  if(!archiveView)return;
+  exportExcel(archiveView.orders,archiveView.config,archiveView.name);
+}
+
+async function delArchive(id,name){
+  if(!confirm(`刪除封存紀錄「${name}」？此動作無法復原。`))return;
+  const d=await api({action:'adminDeleteArchive',pw:PW,id});
+  if(!d.ok){say('cfgMsg',d.error||'刪除失敗。','err');return;}
+  archives=d.archives||[];renderArchives();
+  say('cfgMsg','已刪除該封存紀錄。','ok');
+}
+
 /* ---------- 團長改訂單 ---------- */
 let editId='', editPay='';
 function ePickPay(btn){
@@ -1142,6 +1269,7 @@ function renderAdmin(){
     ?'同事可以登記訂單；送出後需由團長修改或刪除。'
     :'同事看得到自己已登記的訂單，但無法再新增。';
   renderFlavors();
+  renderArchives();
 
   let grand=0;
   const groups={};
@@ -1331,9 +1459,12 @@ async function shotSummary(){
   }
 }
 
-function exportExcel(){
-  if(!orders.length){alert('沒有訂單可以匯出');return;}
-  const item=(cfg.itemName||'團購品項').trim();
+function exportExcel(ordersArg,cfgArg,titleArg){
+  const EO=ordersArg||orders;      // 訂單：傳入的（歷史）或目前的
+  const EC=cfgArg||cfg;            // 設定：傳入的或目前的
+  const priceOf=n=>{const f=(EC.flavors||[]).find(x=>x.name===n);return f?Number(f.price)||0:0;};
+  if(!EO.length){alert('沒有訂單可以匯出');return;}
+  const item=(titleArg||EC.itemName||'團購品項').trim();
   const wb=XLSX.utils.book_new();
   const d=new Date();
   const ds=`${d.getFullYear()}${String(d.getMonth()+1).padStart(2,'0')}${String(d.getDate()).padStart(2,'0')}`;
@@ -1344,7 +1475,7 @@ function exportExcel(){
   const subRows=[];
   let g=0,tq=0;
   const grp={};
-  orders.forEach(o=>{ (grp[o.name]=grp[o.name]||[]).push(o); });
+  EO.forEach(o=>{ (grp[o.name]=grp[o.name]||[]).push(o); });
   Object.keys(grp).forEach(nm=>{
     let pq=0,pm=0;
     grp[nm].forEach(o=>{
@@ -1380,7 +1511,7 @@ function exportExcel(){
 
   /* ===== 表2：每人小計 ===== */
   const p2={};
-  orders.forEach(o=>{
+  EO.forEach(o=>{
     if(!p2[o.name])p2[o.name]={q:0,m:0,items:{},pay:'',last5:'',checked:false};
     p2[o.name].q+=o.qty;p2[o.name].m+=priceOf(o.flavor)*o.qty;
     p2[o.name].items[o.flavor]=(p2[o.name].items[o.flavor]||0)+o.qty;
@@ -1408,9 +1539,9 @@ function exportExcel(){
 
   /* ===== 表3：口味統計 ===== */
   const fvSum={};
-  orders.forEach(o=>{fvSum[o.flavor]=(fvSum[o.flavor]||0)+o.qty;});
-  const r3=[['口味','單價','數量','金額']];
-  cfg.flavors.forEach(f=>{
+  EO.forEach(o=>{fvSum[o.flavor]=(fvSum[o.flavor]||0)+o.qty;});
+  const r3=[['品項','單價','數量','金額']];
+  (EC.flavors||[]).forEach(f=>{
     const q=fvSum[f.name];
     if(q){r3.push([f.name,f.price,q,f.price*q]);delete fvSum[f.name];}
   });
@@ -1441,6 +1572,8 @@ document.getElementById('mask').addEventListener('click',e=>{
   if(e.target.id==='mask')closeGate();});
 document.getElementById('editMask').addEventListener('click',e=>{
   if(e.target.id==='editMask')closeEdit();});
+document.getElementById('archMask').addEventListener('click',e=>{
+  if(e.target.id==='archMask')closeArch();});
 
 boot();
 </script>
